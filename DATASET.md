@@ -656,3 +656,9 @@ python examples/script_to_generate_dataset.py \
 - `spherepar/benchmark/dataset_generator.py`: Generation logic
 - `spherepar/benchmark/splits.py`: Split builder
 - `spherepar/flash_parametrization.py`: Spherical parametrization
+
+## BubbleSH Forecasting Dataset (level 3)
+
+BubbleSH samples use one configuration/time pair per sample (`bubble_<config>_b<NN>_t<ms:06d>`; the bubble index prevents collisions among simultaneous trajectories). Mesh vertices are the sampled radial surface `r_t(u)u` about the bubble center on a fixed level-3 icosphere (642 vertices, 1280 faces); correspondence is angular and vertex order is fixed across frames. The 20-channel `signals/<id>.npy` stores `r/R` for `t-19` through `t`, oldest first. `signals/<id>_target.npy` stores six channels `(r_{t+h}-r_t)/R` for horizons 1, 2, 5, 10, 20, and 40 ms; the bool `<id>_target_mask.npy` marks horizons whose frames pass the frozen manifest screen.
+
+`labels/<id>.json` follows schema version 0.2 and records the source configuration, nominal radius, CMCF parametrization result and distortion diagnostics. Fold files live at `folds/fold{1,2,3}/bubble_forecast/{train,val,test}.txt`; configurations are held out according to the G0.2 manifest. Failed SphereMap samples are recorded in `exclude_list.csv` and omitted from fold lists. Build from the cached manifest with `python examples/build_bubblesh_dataset.py`; see that script's `--help` for paths, worker count and subset options.
