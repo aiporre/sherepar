@@ -16,13 +16,13 @@ DEFAULT_MANIFEST=Path.home()/'Documents/temp/bubblesh/bubblesh_manifest.json'
 DEFAULT_OUT=Path('/media/olorin/mirko/data/deformated_blobs/bubblesh_l3/data')
 
 def _cmcf_job(task):
-    sid, vertices, faces, repository, binary = task
+    sid, vertices, faces, repository, binary, degree, threads = task
     started=time.perf_counter()
     try:
         sphere, meta=compute_spherical_parametrization(vertices,faces,method='spheremap',
             spheremap_repository=repository,spheremap_binary=binary,spheremap_iters=25,
-            spheremap_step_size=1.0,spheremap_threads=4,spheremap_no_center=False,
-            spheremap_degree=4,spheremap_a_steps=10,spheremap_a_step_size=0.05,
+            spheremap_step_size=1.0,spheremap_threads=threads,spheremap_no_center=False,
+            spheremap_degree=degree,spheremap_a_steps=10,spheremap_a_step_size=0.05,
             spheremap_poincare_max_norm=2.0,spheremap_c2i=0,spheremap_gss_tolerance=1e-6)
         return sid, np.asarray(sphere), meta, time.perf_counter()-started, None
     except Exception as e:
@@ -81,7 +81,7 @@ def build(args):
                 continue
             except Exception: pass
         _write_mesh(mesh,r['vertices'],faces); np.save(signal,r['history']); np.save(target,r['target']); np.save(mask,r['mask'])
-        pending_tasks.append((sid,r['vertices'],faces,args.spheremap_repository,args.spheremap_binary))
+        pending_tasks.append((sid,r['vertices'],faces,args.spheremap_repository,args.spheremap_binary,args.spheremap_degree,args.spheremap_threads))
     poolsize=max(1,args.workers)
     with ProcessPoolExecutor(max_workers=poolsize) as pool:
       chunk_size=max(poolsize*8,32)
@@ -123,5 +123,5 @@ def build(args):
     (out/'logs/generation_summary.json').write_text(json.dumps(summary,indent=2)+'\n'); print(json.dumps(summary,indent=2),flush=True)
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--manifest',default=str(DEFAULT_MANIFEST)); p.add_argument('--raw-dir',default=None); p.add_argument('--output-root',default=str(DEFAULT_OUT)); p.add_argument('--limit',type=int); p.add_argument('--workers',type=int,default=max(1,min(8,os.cpu_count() or 1))); p.add_argument('--train-stride',type=int); p.add_argument('--spheremap-repository',default='/home/olorin/Documents/Phd/code/MoebiusRegistration'); p.add_argument('--spheremap-binary',default=None); args=p.parse_args(); build(args)
+    p=argparse.ArgumentParser(); p.add_argument('--manifest',default=str(DEFAULT_MANIFEST)); p.add_argument('--raw-dir',default=None); p.add_argument('--output-root',default=str(DEFAULT_OUT)); p.add_argument('--limit',type=int); p.add_argument('--workers',type=int,default=max(1,min(8,os.cpu_count() or 1))); p.add_argument('--train-stride',type=int); p.add_argument('--spheremap-repository',default='/home/olorin/Documents/Phd/code/MoebiusRegistration'); p.add_argument('--spheremap-binary',default=None); p.add_argument('--spheremap-degree',type=int,default=1,help='SphereMap degree; 1 = FAUST/ADNI V6-V7 setting'); p.add_argument('--spheremap-threads',type=int,default=1,help='threads per SphereMap call (workers x threads <= cores)'); args=p.parse_args(); build(args)
 if __name__=='__main__': main()
