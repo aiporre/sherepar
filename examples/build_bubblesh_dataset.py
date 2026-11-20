@@ -40,6 +40,13 @@ def _distortion(vertices, sphere, faces):
       'face_area_ratio_min':float(ratio.min()),'face_area_ratio_max':float(ratio.max()),'face_area_ratio_mean':float(ratio.mean()),
       'face_area_ratio_std':float(ratio.std()),'inverted_or_degenerate_faces':int(np.count_nonzero(b<=1e-14))}
 
+def _sphere_fold_error(sphere, faces):
+    """Same criterion as pmconv's ADNI/BubbleSH reader (validate_sphere)."""
+    sv=np.asarray(sphere,dtype=float); sv=sv/np.linalg.norm(sv,axis=1)[:,None]; tri=sv[np.asarray(faces)]
+    det=np.einsum('ij,ij->i',tri[:,0],np.cross(tri[:,1],tri[:,2]))
+    if np.all(det>1e-12) or np.all(det<-1e-12): return None
+    return 'folded or degenerate sphere faces'
+
 def build(args):
     t0=time.perf_counter(); mp=Path(args.manifest).expanduser().resolve(); manifest=json.loads(mp.read_text()); out=Path(args.output_root).expanduser().resolve()
     for d in ('meshes','signals','spheres','labels','folds','logs'): (out/d).mkdir(parents=True,exist_ok=True)
@@ -67,6 +74,15 @@ def build(args):
                 row={'sample_id':sid,'config':config,'time_ms':tm,'R':R,'diameter_mm':info['diameter_mm'],'eps':info['gas_fraction_percent'],'bubble':segmeta[int(z['segment_ids'][end])],'test_eligible':((end-a-19)%test_stride==0),'history':hist,'target':target,'mask':target_mask,'vertices':vertices}
                 rows.append(row); sample_config[sid]=config
     rows.sort(key=lambda r:(r['config'],r['time_ms'],r['sample_id']))
+    if args.subsample:
+        # stratified random subset: each configuration keeps a share proportional to its size (fixed seed)
+        rng=np.random.default_rng(args.subsample_seed); by_cfg={}
+        for r in rows: by_cfg.setdefault(r['config'],[]).append(r)
+        total=len(rows); keep=[]
+        for cfg in sorted(by_cfg):
+            group=by_cfg[cfg]; n=min(len(group),max(1,round(args.subsample*len(group)/total)))
+            idx=np.sort(rng.choice(len(group),size=n,replace=False)); keep.extend(group[i] for i in idx)
+        rows=sorted(keep,key=lambda r:(r['config'],r['time_ms'],r['sample_id']))
     if args.limit: rows=rows[:args.limit]
     print(f'Preparing {len(rows)} samples (stride train={train_stride} ms, test={test_stride} ms)',flush=True)
     pending_tasks=[]
@@ -76,8 +92,9 @@ def build(args):
         if all(p.exists() for p in (signal,target,mask,label,mesh,sphere)):
             try:
                 meta=json.loads(label.read_text())['parametrization']
-                if meta.get('success'): counts[(r['config'],'success')]+=1
-                else: excluded.append((sid,meta.get('error','previous CMCF failure')))
+                fold_err=_sphere_fold_error(trimesh.load(sphere,process=False).vertices,faces) if meta.get('success') else None
+                if meta.get('success') and fold_err is None: counts[(r['config'],'success')]+=1
+                else: excluded.append((sid,fold_err or meta.get('error','previous CMCF failure')))
                 continue
             except Exception: pass
         _write_mesh(mesh,r['vertices'],faces); np.save(signal,r['history']); np.save(target,r['target']); np.save(mask,r['mask'])
@@ -92,6 +109,11 @@ def build(args):
             sid,sphere,meta,elapsed,error=f.result(); timings.append(elapsed); r=rows_by_id[sid]
             n=len(timings)
             sphere_path=out/'spheres'/f'{sid}.obj'; success=sphere is not None
+            if success and error is None:
+                error=_sphere_fold_error(sphere,faces)
+                if error is not None:
+                    # keep the OBJ for inspection, exclude the sample from training
+                    _write_mesh(sphere_path,sphere,faces); success=False
             if success:
                 _write_mesh(sphere_path,sphere,faces); distortion=_distortion(r['vertices'],sphere,faces); counts[(r['config'],'success')]+=1
             else:
@@ -123,5 +145,5 @@ def build(args):
     (out/'logs/generation_summary.json').write_text(json.dumps(summary,indent=2)+'\n'); print(json.dumps(summary,indent=2),flush=True)
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--manifest',default=str(DEFAULT_MANIFEST)); p.add_argument('--raw-dir',default=None); p.add_argument('--output-root',default=str(DEFAULT_OUT)); p.add_argument('--limit',type=int); p.add_argument('--workers',type=int,default=max(1,min(8,os.cpu_count() or 1))); p.add_argument('--train-stride',type=int); p.add_argument('--spheremap-repository',default='/home/olorin/Documents/Phd/code/MoebiusRegistration'); p.add_argument('--spheremap-binary',default=None); p.add_argument('--spheremap-degree',type=int,default=1,help='SphereMap degree; 1 = FAUST/ADNI V6-V7 setting'); p.add_argument('--spheremap-threads',type=int,default=1,help='threads per SphereMap call (workers x threads <= cores)'); args=p.parse_args(); build(args)
+    p=argparse.ArgumentParser(); p.add_argument('--manifest',default=str(DEFAULT_MANIFEST)); p.add_argument('--raw-dir',default=None); p.add_argument('--output-root',default=str(DEFAULT_OUT)); p.add_argument('--limit',type=int); p.add_argument('--subsample',type=int,help='stratified random subset of N samples over all configurations (keeps every fold populated)'); p.add_argument('--subsample-seed',type=int,default=0); p.add_argument('--workers',type=int,default=max(1,min(8,os.cpu_count() or 1))); p.add_argument('--train-stride',type=int); p.add_argument('--spheremap-repository',default='/home/olorin/Documents/Phd/code/MoebiusRegistration'); p.add_argument('--spheremap-binary',default=None); p.add_argument('--spheremap-degree',type=int,default=1,help='SphereMap degree; 1 = FAUST/ADNI V6-V7 setting'); p.add_argument('--spheremap-threads',type=int,default=1,help='threads per SphereMap call (workers x threads <= cores)'); args=p.parse_args(); build(args)
 if __name__=='__main__': main()
