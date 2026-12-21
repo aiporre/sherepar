@@ -104,6 +104,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="ADNI hip side filter.",
     )
     parser.add_argument(
+        "--adni-mirror-right",
+        choices=("none", "x", "y", "z"),
+        default="none",
+        help="Reflect right-hippocampus meshes along this axis (and reverse their face winding) before "
+        "parametrization, so both sides share the left frame. The stored ADNI right meshes mirror along z.",
+    )
+    parser.add_argument(
         "--param-method",
         choices=["flash", "cem", "spheremap"],
         default="flash",
@@ -182,6 +189,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Create task folds after generation (ADNI always creates clinical folds when a manifest is supplied).",
     )
+    parser.add_argument("--num-shards", type=int, default=1,
+                        help="Split the inputs into this many interleaved shards (parallel processes); folds are built only when 1.")
+    parser.add_argument("--shard-index", type=int, default=0, help="Shard processed by this process (0-based).")
     parser.add_argument(
         "--no-resume",
         dest="resume",
@@ -568,6 +578,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"No mesh files ({', '.join(sorted(MESH_EXTS))}) found in {location}")
         return 0
 
+    if args.num_shards < 1 or not 0 <= args.shard_index < args.num_shards:
+        print(f"ERROR: invalid shard {args.shard_index}/{args.num_shards}")
+        return 1
+    if args.num_shards > 1:
+        mesh_inputs = mesh_inputs[args.shard_index :: args.num_shards]
+        print(f"Shard {args.shard_index}/{args.num_shards}: {len(mesh_inputs)} meshes; folds are not built in shard mode")
     total = len(mesh_inputs)
     if args.resume:
         completed_samples, artifact_counts = _list_completed_samples(str(output_root))
@@ -687,6 +703,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         try:
             mesh = _load_mesh(mesh_src_path)
+            if args.adni_mirror_right != "none" and mesh_input.hip == "right":
+                mirrored = np.asarray(mesh.vertices, dtype=np.float64).copy()
+                mirrored[:, "xyz".index(args.adni_mirror_right)] *= -1.0
+                mesh = trimesh.Trimesh(
+                    vertices=mirrored, faces=np.asarray(mesh.faces)[:, ::-1].copy(), process=False
+                )
             topology_reason = genus_zero_filter_reason(mesh)
             if topology_reason is not None:
                 print(f"[{idx}/{total}] filtered {sample_name}: {topology_reason}")
@@ -931,6 +953,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "diagnosis_sc": mesh_input.diagnosis_sc,
                         "session": mesh_input.session,
                         "hip": mesh_input.hip,
+                        "adni_mirror_right": args.adni_mirror_right,
+                        "mirrored": bool(args.adni_mirror_right != "none" and mesh_input.hip == "right"),
                     }
                 )
 
@@ -969,7 +993,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"ModelNet40 split generation failed: {exc}")
             failed += 1
 
-    if mode == "ADNI" and (args.create_splits or adni_manifest is not None):
+    if mode == "ADNI" and args.num_shards == 1 and (args.create_splits or adni_manifest is not None):
         try:
             build_task_splits(
                 dataset_root=str(output_root),
